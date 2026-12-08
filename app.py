@@ -1390,17 +1390,16 @@ else:
 
     st.markdown("<div style='margin-top:8px;'></div>", unsafe_allow_html=True)
 
-    # ---- Hauptbereich: links Tabs (Pressefragen / Nachbericht), rechts
+    # ---- Hauptbereich: links Tabs (Pressefragen / Nachbericht), oben
     #      IMMER sichtbar der Live-Uebersetzer - unabhaengig davon, welcher
     #      Tab gerade offen ist. So muessen die Pressefragen nicht erst
     #      weggeklickt werden, um die laufende Live-Uebersetzung zu sehen. ----
-    spalte_haupt, spalte_uebersetzer = st.columns([5, 7])
 
     # Der Uebersetzer wird VOR dem Haupt-Bereich aufgerufen (steht optisch aber
     # rechts): so ist ein gerade gemerktes Zitat im selben Durchlauf schon im
     # Nachbericht-Tab verfuegbar. Die Spielstatistik erscheint als Seitenfenster
     # IM Uebersetzer, sobald dieser gestartet wird (siehe uebersetzer_komponente).
-    with spalte_uebersetzer:
+    if True:
         with st.container(border=True):
             st.markdown('<div id="bh-liveuebersetzer"></div>', unsafe_allow_html=True)
             bh_abschnitt_titel(BH_ICON_SPRECHBLASE, "Live-Übersetzer")
@@ -1414,7 +1413,7 @@ else:
         st.session_state["uebersetzer_verlauf"] = _ue_wert.get("verlauf") or []
         st.session_state["gemerkte_zitate"] = _ue_wert.get("zitate") or []
 
-    with spalte_haupt:
+    if True:
         with st.container(border=True):
             st.markdown('<div id="bh-pressefragen"></div>', unsafe_allow_html=True)
             tab_fragen, tab_nachbericht = st.tabs(
