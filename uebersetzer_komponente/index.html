@@ -441,13 +441,13 @@ function erzeugeErkennung() {
   rec.interimResults = true;
   rec.onstart = function() {
     if (meine !== gen) return;
-    hatGestartet = true; fehlversuche = 0; letzteAktivitaet = Date.now();
+    logge("start ok " + rec.lang); hatGestartet = true; fehlversuche = 0; letzteAktivitaet = Date.now();
     clearTimeout(startGuardTimer); clearTimeout(wechselTimer);
     setzeStatus("Hört zu · " + RICHTUNGEN[sitzungModus].name, "ok");
   };
   rec.onerror = function(event) {
     if (meine !== gen) return;
-    letzteAktivitaet = Date.now();
+    logge("fehler " + event.error); letzteAktivitaet = Date.now();
     if (ENDGUELTIG.indexOf(event.error) >= 0) {
       setzeStatus("Mikrofon gesperrt – in den iPad-Einstellungen für Safari erlauben, dann erneut starten.", "fehler");
       stoppeZuhoeren(true);
@@ -457,7 +457,7 @@ function erzeugeErkennung() {
   };
   rec.onend = function() {
     if (meine !== gen) return;
-    letzteAktivitaet = Date.now();
+    logge("ende"); letzteAktivitaet = Date.now();
     hatGestartet = false;
     clearTimeout(wechselTimer);
     if (sollLaufen) versucheNeustart(1); else setzeStatus("Gestoppt.", "");
@@ -495,14 +495,14 @@ function starteErkennung() {
   recognition.lang = RICHTUNGEN[modus].code;
   hatGestartet = false;
   aktualisiereAnzeige();
-  recognition.start();
+  logge("start " + recognition.lang); recognition.start();
   letzteAktivitaet = Date.now();
   // Springt die Erkennung nach dem Start nicht an (kommt in Safari beim
   // Sprachwechsel vor), wird sie mit einer frischen Instanz neu aufgebaut.
   clearTimeout(startGuardTimer);
   startGuardTimer = setTimeout(function() {
     if (sollLaufen && !hatGestartet) harterNeustart("Mikrofon antwortet nicht – starte neu …");
-  }, 3500);
+  }, 5000);
 }
 
 function versucheNeustart(versuch) {
@@ -520,18 +520,49 @@ function versucheNeustart(versuch) {
   }, Math.min(250 * versuch, 2000));
 }
 
+let wechselLaeuft = false;
+const ereignisLog = [];
+function logge(t) { ereignisLog.push(new Date().toLocaleTimeString().slice(0,8) + " " + t); if (ereignisLog.length > 8) ereignisLog.shift(); }
+let wechselToken = 0;
+// Instanz sauber beenden, ERST nach dem echten Ende (onend) eine frische Instanz
+// starten. Chrome/Safari erlauben nur eine laufende Erkennung - startet man die
+// neue, solange die alte noch nicht beendet ist, springt sie nie an.
+function wechsleInstanz(text, sanft) {
+  if (!sollLaufen || wechselLaeuft) return;
+  wechselLaeuft = true;
+  clearTimeout(startGuardTimer); clearTimeout(neustartTimer); clearTimeout(wechselTimer);
+  setzeStatus(text, "warn");
+  const token = ++wechselToken;
+  const alt = recognition;
+  let fertig = false;
+  let notfall = null;
+  function weiter() {
+    if (fertig) return;
+    fertig = true; clearTimeout(notfall);
+    if (alt) { try { alt.onend = null; alt.onerror = null; alt.abort(); } catch (e) {} }
+    setTimeout(function() {
+      wechselLaeuft = false;
+      if (!sollLaufen || token !== wechselToken) return;
+      try { erzeugeErkennung(); starteErkennung(); }
+      catch (e) { versucheNeustart(1); }
+    }, 450);
+  }
+  notfall = setTimeout(weiter, sanft ? 2500 : 900);
+  if (!alt) { weiter(); return; }
+  alt.onend = weiter;
+  alt.onerror = function() {};
+  try { if (sanft) alt.stop(); else alt.abort(); } catch (e) { weiter(); }
+}
+
 function harterNeustart(text) {
   if (!sollLaufen) return;
   fehlversuche++;
   if (fehlversuche > 6) {
     setzeStatus("Mikrofon antwortet nicht. Bitte Stopp und danach erneut starten.", "fehler");
+    $("hinweis").textContent = "Diagnose: " + ereignisLog.join(" | ");
     return;
   }
-  setzeStatus(text, "warn");
-  const alt = recognition;
-  erzeugeErkennung();                       // alte Instanz wird damit ignoriert
-  try { alt.onend = null; alt.abort(); } catch (e) {}
-  versucheNeustart(1);
+  wechsleInstanz(text, false);
 }
 
 function waehleSprache(neu) {
@@ -549,18 +580,17 @@ function waehleSprache(neu) {
     modus = neu;
     setzeStatus("Wechsle auf " + RICHTUNGEN[neu].name + " …", "warn");
     aktualisiereAnzeige();
-    // Sauberes Beenden (laesst den letzten Satz noch fertig erkennen); kommt
-    // das Ende nicht innerhalb von 1,5 s, wird hart neu aufgebaut.
-    clearTimeout(wechselTimer);
-    try { recognition.stop(); } catch (e) {}
-    wechselTimer = setTimeout(function() { harterNeustart("Wechsle auf " + RICHTUNGEN[modus].name + " …"); }, 1500);
+    // Sauberes Beenden (der letzte Satz wird noch fertig erkannt), danach
+    // frische Instanz in der neuen Sprache.
+    fehlversuche = 0;
+    wechsleInstanz("Wechsle auf " + RICHTUNGEN[neu].name + " …", true);
   }
   aktualisiereAnzeige();
 }
 
 function stoppeZuhoeren(still) {
   if (!SR || !sollLaufen) return;
-  sollLaufen = false;
+  sollLaufen = false; wechselToken++;
   clearTimeout(wechselTimer); clearTimeout(startGuardTimer); clearTimeout(neustartTimer);
   try { recognition.stop(); } catch (e) {}
   stoppeWachhund();
