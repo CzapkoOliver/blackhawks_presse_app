@@ -38,6 +38,7 @@ import spieldaten
 import spielplan
 import trainer_lookup
 import fragen_generator
+import hashlib
 import live_uebersetzer
 import nachbericht_generator
 import nachbericht_docx
@@ -472,13 +473,14 @@ if laden:
             )
         st.stop()
 
+    _bh_hinweise = []
     if not daten["ist_beendet"]:
-        st.warning(
+        _bh_hinweise.append(("warning",
             f"⚠️ Achtung: Laut DEB LIVE ist dieses Spiel noch nicht offiziell beendet "
             f"(aktueller Status: {daten['status'] or 'unbekannt'}). Angezeigt wird der "
             "aktuelle Zwischenstand - Zahlen koennen sich bis zum echten Spielende noch "
             "aendern. Danach am besten nochmal auf 'Daten laden' klicken."
-        )
+        ))
 
     gegner = daten["gastteam"] if daten["heimteam"] == UNSER_TEAM else daten["heimteam"]
 
@@ -509,19 +511,19 @@ if laden:
     # Spiele fehlen - das faellt so leichter auf, statt einfach
     # stillschweigend eine leere Liste anzuzeigen.
     if not alle_spiele:
-        st.caption(
+        _bh_hinweise.append(("caption",
             "⚠️ Hinweis: Der Spielplan konnte diesmal nicht ausgelesen werden "
             "(0 Spiele erkannt) - deshalb fehlen unten die naechsten Spiele. "
             "Das kann an der Seite selbst liegen (z.B. langsam geladen). "
             "Bitte oben nochmal auf 'Daten laden' klicken."
-        )
+        ))
     elif not naechste_unser_team and not naechste_gegner:
-        st.caption(
+        _bh_hinweise.append(("caption",
             f"ℹ️ Spielplan wurde ausgelesen ({len(alle_spiele)} Spiele insgesamt), "
             "aber fuer keines der beiden Teams wurden kommende Spiele gefunden. "
             "Moeglich, dass die Teamnamen auf der Spielplan-Seite anders "
             "geschrieben sind (z.B. mit/ohne Umlaut)."
-        )
+        ))
 
     heim_info = trainer_lookup.hole_nationalitaet_und_sprache(daten["trainer_heim"] or "")
     gast_info = trainer_lookup.hole_nationalitaet_und_sprache(daten["trainer_gast"] or "")
@@ -550,8 +552,9 @@ if laden:
         and _bh_vorher.get("gastteam") == daten["gastteam"]
     )
     if not _bh_gleiches_spiel:
-        for _bh_schluessel in ("strafzeiten_df", "tore_df", "sz_bloecke", "sz_notizen", "_bh_notizen"):
+        for _bh_schluessel in ("strafzeiten_df", "tore_df", "sz_bloecke", "sz_notizen", "_bh_notizen", "uebersetzer_verlauf", "gemerkte_zitate", "_bh_ue_stand", "_bh_ue_initial"):
             st.session_state.pop(_bh_schluessel, None)
+    st.session_state["_bh_hinweise"] = _bh_hinweise
     st.session_state["daten"] = daten
     st.session_state["gegner"] = gegner
     st.session_state["heim_info"] = heim_info
@@ -1211,6 +1214,15 @@ else:
 
     st.markdown('<div id="bh-spieluebersicht"></div>', unsafe_allow_html=True)
 
+    # Feste Hinweis-Zeile: IMMER genau ein Container an dieser Stelle (leer oder
+    # mit Hinweisen aus dem letzten "Daten laden"). Dadurch aendert sich die
+    # Anzahl der Elemente oberhalb des Uebersetzers zwischen den Durchlaeufen
+    # nicht - sonst wuerde Streamlit den Uebersetzer-Iframe neu laden und das
+    # Mikrofon stoppen.
+    with st.container():
+        for _art, _text in st.session_state.get("_bh_hinweise", []):
+            (st.warning if _art == "warning" else st.caption)(_text)
+
     # ---- Topbar: Titel + Status-Pille ----
     status_ist_beendet = daten["ist_beendet"]
     status_farbe = "#1a7f4e" if status_ist_beendet else "#C8A51A"
@@ -1382,7 +1394,25 @@ else:
     #      IMMER sichtbar der Live-Uebersetzer - unabhaengig davon, welcher
     #      Tab gerade offen ist. So muessen die Pressefragen nicht erst
     #      weggeklickt werden, um die laufende Live-Uebersetzung zu sehen. ----
-    spalte_haupt, spalte_uebersetzer = st.columns([1, 1])
+    spalte_haupt, spalte_uebersetzer = st.columns([5, 7])
+
+    # Der Uebersetzer wird VOR dem Haupt-Bereich aufgerufen (steht optisch aber
+    # rechts): so ist ein gerade gemerktes Zitat im selben Durchlauf schon im
+    # Nachbericht-Tab verfuegbar. Die Spielstatistik erscheint als Seitenfenster
+    # IM Uebersetzer, sobald dieser gestartet wird (siehe uebersetzer_komponente).
+    with spalte_uebersetzer:
+        with st.container(border=True):
+            st.markdown('<div id="bh-liveuebersetzer"></div>', unsafe_allow_html=True)
+            bh_abschnitt_titel(BH_ICON_SPRECHBLASE, "Live-Übersetzer")
+            _ue_wert = live_uebersetzer.render(
+                stats=live_uebersetzer.baue_stats(daten),
+                initial_verlauf=st.session_state.setdefault("_bh_ue_initial", st.session_state.get("uebersetzer_verlauf")),
+                spiel_id=f"{daten['heimteam']}|{daten['gastteam']}",
+            )
+    if isinstance(_ue_wert, dict) and _ue_wert.get("stand") != st.session_state.get("_bh_ue_stand"):
+        st.session_state["_bh_ue_stand"] = _ue_wert.get("stand")
+        st.session_state["uebersetzer_verlauf"] = _ue_wert.get("verlauf") or []
+        st.session_state["gemerkte_zitate"] = _ue_wert.get("zitate") or []
 
     with spalte_haupt:
         with st.container(border=True):
@@ -1407,12 +1437,10 @@ else:
                 st.markdown('<div id="bh-nachbericht"></div>', unsafe_allow_html=True)
                 st.caption(
                     "Erstellt aus den obigen Spieldaten einen druckfertigen Nachbericht "
-                    "(Headline, Fließtext mit integrierten O-Tönen, Statistik am Ende). Die Live-Übersetzung läuft "
-                    "ausschließlich im Browser - die App weiß deshalb nicht automatisch, "
-                    "wer gerade spricht. Bitte die gewünschten, bereits übersetzten Zitate "
-                    "unten manuell aus dem Live-Übersetzer rechts (Feld 'Transkript als "
-                    "Text') in das passende Feld einfügen. Die Zitate werden in den "
-                    "Fließtext eingebaut; ohne Zitate entsteht der Bericht allein aus den "
+                    "(Headline, Fließtext mit integrierten O-Tönen, Statistik am Ende). "
+                    "Zitate, die im Live-Übersetzer mit „★ Merken“ markiert wurden, erscheinen "
+                    "hier automatisch - bitte jeweils den Sprecher auswählen. Die Zitate werden "
+                    "in den Fließtext eingebaut; ohne Zitate entsteht der Bericht allein aus den "
                     "Spieldaten - Claude erfindet keine Aussagen."
                 )
 
@@ -1449,34 +1477,79 @@ else:
                 trainer_heim_name = daten.get("trainer_heim_name") or daten["trainer_heim"] or f"Trainer {heim}"
                 trainer_gast_name = daten.get("trainer_gast_name") or daten["trainer_gast"] or f"Trainer {gast}"
 
-                spalte_zitat_heim, spalte_zitat_gast = st.columns(2)
-                with spalte_zitat_heim:
-                    zitat_heim = st.text_area(
-                        f"Zitat {trainer_heim_name} ({heim})",
-                        placeholder="Wir müssen einfacheres Eishockey spielen.",
-                        height=100,
-                        key="nachbericht_zitat_heim",
-                    )
-                with spalte_zitat_gast:
-                    zitat_gast = st.text_area(
-                        f"Zitat {trainer_gast_name} ({gast})",
-                        placeholder="Wir haben zu viele individuelle Fehler gemacht.",
-                        height=100,
-                        key="nachbericht_zitat_gast",
-                    )
-
-                # Aus den beiden benannten Feldern wird intern wieder der Zitate-Text
-                # im Format "Name: Zitat" je Zeile gebaut, den nachbericht_generator.py
-                # erwartet - so bleibt dort die Logik unveraendert und die Trainer-
-                # Namen muessen nicht ein zweites Mal von Hand eingetippt werden.
+                # ---- Im Live-Uebersetzer gemerkte Zitate (automatisch uebernommen) ----
+                sprecher_heim = f"{trainer_heim_name} (Trainer {heim})"
+                sprecher_gast = f"{trainer_gast_name} (Trainer {gast})"
+                sprecher_frei = "Anderer Sprecher …"
+                sprecher_optionen = ["– wählen –", sprecher_heim, sprecher_gast, sprecher_frei]
+                gemerkte = st.session_state.get("gemerkte_zitate") or []
                 zitate_zeilen = []
+                zitate_offen = 0
+                if gemerkte:
+                    st.markdown(f"**Zitate aus dem Live-Übersetzer · {len(gemerkte)} gemerkt**")
+                else:
+                    st.caption(
+                        "Noch keine Zitate gemerkt. Im Live-Übersetzer neben einer Übersetzung auf "
+                        "„★ Merken“ tippen - oder unten Zitate von Hand eintragen."
+                    )
+                for _z in gemerkte:
+                    # Gesprochenes Deutsch (Modus "de") ist schon deutsch -> Original; Englisch
+                    # (Modus "en") wird mit der deutschen Uebersetzung verwendet.
+                    _text = (_z.get("uebersetzung") if _z.get("modus") == "en" else _z.get("original")) or ""
+                    if _text.startswith("("):
+                        _text = ""
+                    _k = hashlib.md5(f"{_z.get('zeit')}|{_z.get('original')}|{_text}".encode("utf-8")).hexdigest()[:10]
+                    with st.container(border=True):
+                        _verwenden = st.checkbox(
+                            f"Verwenden ({_z.get('zeit', '')})", value=True, key=f"zit_use_{_k}"
+                        )
+                        _text_neu = st.text_area(
+                            "Zitat (deutsch)", value=_text, height=80, key=f"zit_txt_{_k}"
+                        )
+                        if not _text.strip():
+                            st.caption("Die Übersetzung fehlt - bitte Text ergänzen oder das Zitat abwählen.")
+                        _sprecher = st.selectbox("Sprecher", sprecher_optionen, key=f"zit_spr_{_k}")
+                        _name = _sprecher
+                        if _sprecher == sprecher_frei:
+                            _name = st.text_input(
+                                "Name und Funktion des Sprechers", key=f"zit_frei_{_k}"
+                            ).strip()
+                    if not _verwenden:
+                        continue
+                    if _sprecher == "– wählen –" or not _name or not _text_neu.strip():
+                        zitate_offen += 1
+                    else:
+                        zitate_zeilen.append(f"{_name}: {_text_neu.strip()}")
+
+                # ---- Zusaetzlich von Hand (z.B. ohne Uebersetzer mitgeschrieben) ----
+                with st.expander("Zitate von Hand ergänzen"):
+                    spalte_zitat_heim, spalte_zitat_gast = st.columns(2)
+                    with spalte_zitat_heim:
+                        zitat_heim = st.text_area(
+                            f"Zitat {trainer_heim_name} ({heim})",
+                            placeholder="Wir müssen einfacheres Eishockey spielen.",
+                            height=100,
+                            key="nachbericht_zitat_heim",
+                        )
+                    with spalte_zitat_gast:
+                        zitat_gast = st.text_area(
+                            f"Zitat {trainer_gast_name} ({gast})",
+                            placeholder="Wir haben zu viele individuelle Fehler gemacht.",
+                            height=100,
+                            key="nachbericht_zitat_gast",
+                        )
                 if zitat_heim.strip():
-                    zitate_zeilen.append(f"{trainer_heim_name}: {zitat_heim.strip()}")
+                    zitate_zeilen.append(f"{sprecher_heim}: {zitat_heim.strip()}")
                 if zitat_gast.strip():
-                    zitate_zeilen.append(f"{trainer_gast_name}: {zitat_gast.strip()}")
+                    zitate_zeilen.append(f"{sprecher_gast}: {zitat_gast.strip()}")
                 zitate_text = "\n".join(zitate_zeilen)
 
-                if st.button("Nachbericht generieren", type="primary"):
+                if zitate_offen:
+                    st.warning(
+                        f"Bei {zitate_offen} Zitat(en) fehlt der Sprecher oder der Text. Bitte ergänzen "
+                        "oder das Zitat abwählen - sonst kann der Nachbericht nicht erstellt werden."
+                    )
+                if st.button("Nachbericht generieren", type="primary", disabled=bool(zitate_offen)):
                     with st.spinner("Claude schreibt den Nachbericht ..."):
                         nachbericht = nachbericht_generator.generiere_nachbericht(
                             daten, heim_info, gast_info, zitate_text, sperrfrist
@@ -1496,12 +1569,6 @@ else:
                         mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     )
 
-    with spalte_uebersetzer:
-        with st.container(border=True):
-            st.markdown('<div id="bh-liveuebersetzer"></div>', unsafe_allow_html=True)
-            bh_abschnitt_titel(BH_ICON_SPRECHBLASE, "Live-Übersetzer")
-            st.caption("Läuft während der ganzen Pressekonferenz, in beide Richtungen: Englisch → Deutsch und Deutsch → Englisch.")
-            live_uebersetzer.render()
 
 # ---------------------------------------------------------------------------
 # Menue-Steuerung: macht die Sidebar-Links "Pressefragen"/"Nachbericht"

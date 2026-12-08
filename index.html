@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live-Uebersetzer</title>
+<style>
+  /* Vereinsfarben EHF Passau Black Hawks: Schwarz, Rot, Weiss. */
+  :root { --fs: 26px; --rot: #C8102E; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; font-family: -apple-system, "Inter", Arial, sans-serif; background: #0e0e10; color: #fff; overflow: hidden; }
+  button { font-family: inherit; cursor: pointer; border-radius: 12px; border: 2px solid #4a4a54; background: #1d1d21; color: #fff; }
+  button:disabled { opacity: .35; cursor: default; }
+  #app { height: 100%; display: flex; position: relative; }
+
+  /* ---- Seitenfenster mit der Spielstatistik: erscheint erst beim Start ---- */
+  #panel { width: 0; overflow: hidden; flex: none; background: #141417; border-right: 0 solid #2a2a30; transition: width .25s ease; }
+  #app.panel-offen #panel { width: 330px; border-right-width: 1px; }
+  #panel-inhalt { width: 330px; height: 100%; overflow-y: auto; padding: 16px 18px; }
+  .p-titel { font-size: 12px; font-weight: 700; letter-spacing: .08em; color: #a8a8b2; margin: 0 0 10px; }
+  .p-karte { background: #1d1d21; border-radius: 14px; padding: 12px 14px; margin-bottom: 10px; }
+  .p-stand { text-align: center; }
+  .p-team { font-size: 15px; font-weight: 600; color: #e4e4ea; }
+  .p-ergebnis { font-size: 50px; font-weight: 800; line-height: 1.1; margin: 2px 0; }
+  .p-klein { font-size: 13px; color: #a8a8b2; margin-top: 4px; }
+  .p-raster { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+  .p-kachel { background: #1d1d21; border-radius: 12px; padding: 10px 12px; }
+  .p-kachel.breit { grid-column: span 2; }
+  .p-label { font-size: 11px; font-weight: 700; letter-spacing: .06em; color: #a8a8b2; }
+  .p-wert { font-size: 21px; font-weight: 700; margin-top: 3px; }
+  .p-tor { display: flex; gap: 8px; font-size: 14px; padding: 3px 0; }
+  .p-tor .m { color: #a8a8b2; width: 34px; flex: none; }
+  .p-tor .s { font-weight: 700; width: 46px; flex: none; }
+  .p-tor.heim .n { color: #fff; font-weight: 600; }
+  .p-tor.gast .n { color: #d6d6dd; }
+  .p-zeile { font-size: 13px; line-height: 1.5; color: #d6d6dd; }
+  .p-zeile b { color: #a8a8b2; font-weight: 600; }
+
+  /* ---- Hauptbereich ---- */
+  #haupt { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; }
+  #kopf { flex: none; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 16px; border-bottom: 1px solid #2a2a30; }
+  #kopf h3 { margin: 0; font-size: 17px; font-weight: 700; margin-right: 4px; }
+  #status { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; font-size: 14px; font-weight: 600; background: #26262b; color: #c8c8d0; }
+  #status .pkt { width: 9px; height: 9px; border-radius: 50%; background: #777; flex: none; }
+  #status.ok { background: #17331f; color: #9be3b0; } #status.ok .pkt { background: #4cd37a; animation: puls 1.4s ease-in-out infinite; }
+  #status.warn { background: #3a2d0c; color: #ffd77a; } #status.warn .pkt { background: #ffc233; animation: puls 1.4s ease-in-out infinite; }
+  #status.fehler { background: #3d1117; color: #ffb3bd; } #status.fehler .pkt { background: #ff4d63; }
+  @keyframes puls { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+  #kopf .platz { flex: 1; }
+  .kleinbtn { min-height: 44px; padding: 0 14px; font-size: 14px; font-weight: 600; }
+  .kleinbtn.an { background: #3a3f47; border-color: #b9c0cc; }
+
+  #feed { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+  #feed .abstand { flex: 1; }
+  #leer { color: #8a8a94; font-size: 15px; text-align: center; margin: auto; padding: 20px; }
+  .eintrag { max-width: 88%; padding: 12px 18px; border-radius: 16px; flex: none; }
+  .eintrag.en { align-self: flex-start; background: #222227; }
+  .eintrag.de { align-self: flex-end; background: #f3f1ee; color: #111; }
+  .e-kopf { display: flex; align-items: center; gap: 10px; font-size: 12px; font-weight: 700; letter-spacing: .06em; }
+  .eintrag.en .e-kopf { color: #ffb3bd; } .eintrag.de .e-kopf { color: #4a4a52; }
+  .e-kopf .zeit { font-weight: 500; opacity: .8; }
+  .e-kopf .platz { flex: 1; }
+  .merken { min-height: 40px; padding: 0 12px; font-size: 14px; font-weight: 700; letter-spacing: 0; }
+  .eintrag.en .merken { background: var(--rot); border-color: var(--rot); color: #fff; }
+  .eintrag.de .merken { background: #fff; border-color: #888; color: #111; }
+  .eintrag.gemerkt.en .merken { background: #17331f; border-color: #4cd37a; color: #9be3b0; }
+  .eintrag.gemerkt.de .merken { background: #d9f5e1; border-color: #1f8f4a; color: #0d5128; }
+  .e-uebers { font-size: var(--fs); line-height: 1.28; font-weight: 600; margin-top: 6px; }
+  .e-orig { font-size: calc(var(--fs) * .6); line-height: 1.4; margin-top: 6px; }
+  .eintrag.en .e-orig { color: #b8b8c0; } .eintrag.de .e-orig { color: #55555c; }
+  #live { flex: none; margin: 0 16px 10px; padding: 10px 18px; border: 2px solid var(--rot); border-radius: 16px; background: #1a0e11; }
+  #live .l-kopf { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; letter-spacing: .06em; color: #ffb3bd; }
+  #live .pkt { width: 9px; height: 9px; border-radius: 50%; background: #ff4d63; animation: puls 1.4s ease-in-out infinite; }
+  #live_text { font-size: calc(var(--fs) * .9); line-height: 1.3; color: #e9e9ee; margin-top: 4px; min-height: 1.3em; }
+  #live.de { border-color: #8a8a94; background: #18181b; }
+
+  #bedien { flex: none; padding: 10px 16px 12px; background: #141417; border-top: 1px solid #2a2a30; }
+  #tasten-zeile { display: flex; gap: 12px; }
+  .sprachknopf { flex: 1; min-width: 0; min-height: 88px; font-size: 26px; font-weight: 800; padding: 8px 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border-radius: 18px; }
+  .sprachknopf span { font-size: 14px; font-weight: 600; opacity: .9; }
+  #btn_en { background: #222227; } #btn_en.aktiv { background: var(--rot); border-color: #ff5a73; }
+  #btn_de { background: #222227; } #btn_de.aktiv { background: #3a3f47; border-color: #d0d6e0; }
+  #btn_stop { flex: 0 0 96px; min-height: 88px; font-size: 15px; font-weight: 700; border-radius: 18px; }
+  #werkzeuge { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; font-size: 13px; color: #a8a8b2; }
+  #werkzeuge button { min-height: 38px; padding: 0 12px; font-size: 13px; font-weight: 600; }
+  #werkzeuge label { margin-left: auto; cursor: pointer; }
+  #hinweis { margin-top: 6px; font-size: 12px; color: #8a8a94; }
+
+  /* Schmale Ansicht (z.B. iPad): Seitenfenster bleibt NEBEN dem Verlauf,
+     nur schmaler - die laufende Uebersetzung darf nie verdeckt werden. */
+  @media (max-width: 820px) {
+    #app.panel-offen #panel { width: 232px; }
+    #panel-inhalt { width: 232px; padding: 12px; }
+    .eintrag { max-width: 96%; }
+    .sprachknopf { font-size: 17px; min-height: 76px; padding: 6px; }
+    .sprachknopf span { font-size: 11px; }
+    #tasten-zeile { gap: 8px; }
+    #btn_stop { padding: 0 10px; flex: none; }
+  }
+  body.fokus { --fs: 34px; }
+  body.fokus .sprachknopf { min-height: 110px; font-size: 32px; }
+  body.fokus #btn_stop { min-height: 110px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="panel" aria-label="Spielstatistik"><div id="panel-inhalt"></div></aside>
+  <div id="haupt">
+    <div id="kopf">
+      <h3>Live-Übersetzer</h3>
+      <div id="status"><span class="pkt"></span><span id="status_text">Bereit</span></div>
+      <div class="platz"></div>
+      <button id="btn_panel" class="kleinbtn" aria-label="Spielübersicht ein- oder ausblenden">Spielübersicht</button>
+      <button id="btn_kleiner" class="kleinbtn" aria-label="Schrift kleiner">A−</button>
+      <button id="btn_groesser" class="kleinbtn" aria-label="Schrift größer">A+</button>
+      <button id="btn_voll" class="kleinbtn" style="display:none">Vollbild</button>
+    </div>
+    <div id="feed"><div class="abstand"></div><div id="leer">Noch nichts aufgezeichnet. Unten die gesprochene Sprache wählen.</div></div>
+    <div id="live"><div class="l-kopf"><span class="pkt"></span><span id="live_titel">GERADE GEHÖRT</span></div><div id="live_text">...</div></div>
+    <div id="bedien">
+      <div id="tasten-zeile">
+        <button id="btn_en" class="sprachknopf">Englisch übersetzen<span>Trainer spricht · Taste ←</span></button>
+        <button id="btn_de" class="sprachknopf">Deutsch übersetzen<span>Wir sprechen · Taste →</span></button>
+        <button id="btn_stop" disabled aria-label="Stopp">Stopp<br>Esc</button>
+      </div>
+      <div id="werkzeuge">
+        <button id="reset">Verlauf löschen</button>
+        <button id="download_btn">Transkript (.txt)</button>
+        <button id="email_btn">Per E-Mail</button>
+        <label><input type="checkbox" id="tasten_an" checked> Tastensteuerung</label>
+      </div>
+      <div id="hinweis">Leertaste = umschalten · ★ Merken übernimmt ein Zitat in den Nachbericht.</div>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------------
+// Verbindung zu Streamlit (Komponenten-Protokoll v1, ohne Build-Schritt).
+// ---------------------------------------------------------------------
+function sende(typ, daten) {
+  window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: typ }, daten || {}), "*");
+}
+let args = {};
+let ersterRender = true;
+let aktuelleSpielId = null;
+
+window.addEventListener("message", function(ev) {
+  if (!ev.data || ev.data.type !== "streamlit:render") return;
+  args = ev.data.args || {};
+  if (ersterRender) {
+    ersterRender = false;
+    stelleWiederHer(args.initial_verlauf);
+    sende("streamlit:setFrameHeight", { height: args.hoehe || 780 });
+  }
+  if (args.spiel_id) {
+    // Wurde ein ANDERES Spiel geladen, darf der Verlauf des alten Spiels nicht
+    // in dessen Nachbericht landen.
+    if (aktuelleSpielId && aktuelleSpielId !== args.spiel_id && verlauf.length) {
+      leereVerlauf();
+      setzeStatus("Neues Spiel geladen – Verlauf geleert.", "warn");
+      sendeWertJetzt();
+    }
+    aktuelleSpielId = args.spiel_id;
+  }
+  zeichnePanel(args.stats);
+});
+sende("streamlit:componentReady", { apiVersion: 1 });
+sende("streamlit:setFrameHeight", { height: 780 });
+
+const RICHTUNGEN = {
+  en: {
+    code: "en-US", name: "Englisch", kurz: "EN", sprecher: "Trainer", zielKurz: "DE",
+    prompt: function(t) { return "Uebersetze den folgenden englischen Satz eines Eishockeytrainers exakt und natuerlich ins Deutsche. Gib NUR die deutsche Uebersetzung zurueck, ohne Anfuehrungszeichen, ohne Erklaerung, ohne Vor- oder Nachsatz.\n\nSatz: " + t; }
+  },
+  de: {
+    code: "de-DE", name: "Deutsch", kurz: "DE", sprecher: "Wir", zielKurz: "EN",
+    prompt: function(t) { return "Translate the following German sentence, spoken at an ice hockey press conference by the club's press officer or a journalist, exactly and naturally into English. Return ONLY the English translation, without quotation marks, explanation, or any preface or afterword.\n\nSentence: " + t; }
+  }
+};
+
+const $ = function(id) { return document.getElementById(id); };
+const appEl = $("app"), feedEl = $("feed"), leerEl = $("leer"), statusEl = $("status"), statusTextEl = $("status_text");
+const liveEl = $("live"), liveTextEl = $("live_text"), liveTitelEl = $("live_titel");
+const btnEn = $("btn_en"), btnDe = $("btn_de"), btnStop = $("btn_stop"), btnPanel = $("btn_panel");
+const tastenSchalter = $("tasten_an");
+
+let verlauf = [];          // chronologisch, aeltester zuerst
+let naechsteId = 1;
+let sollLaufen = false;
+let modus = "en";          // gewuenschte Sprache
+let sitzungModus = "en";   // Sprache der aktuell laufenden Erkennung
+let panelManuell = null;   // null = automatisch (offen solange es laeuft), true/false = vom Nutzer gesetzt
+
+// ---------------------------------------------------------------------
+// Status
+// ---------------------------------------------------------------------
+function setzeStatus(text, art) {
+  statusTextEl.textContent = text;
+  statusEl.className = art || "";
+}
+
+function maskiere(t) { return String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+
+// ---------------------------------------------------------------------
+// Seitenfenster mit der Spielstatistik
+// ---------------------------------------------------------------------
+function panelSollOffen() { return panelManuell === null ? sollLaufen : panelManuell; }
+
+function aktualisierePanelSichtbarkeit() {
+  const offen = panelSollOffen();
+  appEl.classList.toggle("panel-offen", offen);
+  btnPanel.classList.toggle("an", offen);
+}
+
+function zeichnePanel(s) {
+  const el = $("panel-inhalt");
+  if (!s || !s.heim) {
+    el.innerHTML = '<div class="p-titel">SPIELÜBERSICHT</div><div class="p-karte p-zeile">Noch keine Spieldaten geladen. Links in der Seitenleiste den Link einfügen und auf „Daten laden“ klicken.</div>';
+    return;
+  }
+  let h = '<div class="p-titel">SPIELÜBERSICHT</div>';
+  h += '<div class="p-karte p-stand"><div class="p-team">' + maskiere(s.heim) + '</div><div class="p-ergebnis">' + maskiere(s.stand || "–") + '</div><div class="p-team">' + maskiere(s.gast) + '</div>';
+  h += '<div class="p-klein">' + maskiere(s.status || "") + (s.zuschauer ? " · " + maskiere(s.zuschauer) + " Zuschauer" : "") + '</div></div>';
+  h += '<div class="p-raster">';
+  h += '<div class="p-kachel"><div class="p-label">SCHÜSSE</div><div class="p-wert">' + maskiere(s.schuesse || "–") + '</div></div>';
+  h += '<div class="p-kachel"><div class="p-label">STRAFMINUTEN</div><div class="p-wert">' + maskiere(s.strafminuten || "–") + '</div></div>';
+  h += '<div class="p-kachel breit"><div class="p-label">DRITTEL</div><div class="p-wert">' + maskiere(s.drittel || "–") + '</div></div></div>';
+  if (s.tore && s.tore.length) {
+    h += '<div class="p-karte"><div class="p-label" style="margin-bottom:6px">TORE</div>';
+    s.tore.forEach(function(t) {
+      h += '<div class="p-tor ' + (t.team === "heim" ? "heim" : "gast") + '"><span class="m">' + maskiere(t.minute) + '</span><span class="s">' + maskiere(t.stand) + '</span><span class="n">' + maskiere(t.name || "") + '</span></div>';
+    });
+    h += '</div>';
+  }
+  h += '<div class="p-karte">';
+  if (s.trainer_heim) h += '<div class="p-zeile"><b>Trainer ' + maskiere(s.heim_kurz || "Heim") + ':</b> ' + maskiere(s.trainer_heim) + '</div>';
+  if (s.trainer_gast) h += '<div class="p-zeile"><b>Trainer ' + maskiere(s.gast_kurz || "Gast") + ':</b> ' + maskiere(s.trainer_gast) + '</div>';
+  if (s.schiedsrichter) h += '<div class="p-zeile"><b>Schiedsrichter:</b> ' + maskiere(s.schiedsrichter) + '</div>';
+  if (s.linienrichter) h += '<div class="p-zeile"><b>Linienrichter:</b> ' + maskiere(s.linienrichter) + '</div>';
+  h += '</div>';
+  el.innerHTML = h;
+}
+
+btnPanel.addEventListener("click", function() { panelManuell = !panelSollOffen(); aktualisierePanelSichtbarkeit(); btnPanel.blur(); });
+
+// ---------------------------------------------------------------------
+// Schriftgroesse + Vollbild
+// ---------------------------------------------------------------------
+let faktor = 1;
+try { const f = parseFloat(localStorage.getItem("bh_ue_faktor")); if (f >= 0.7 && f <= 1.8) faktor = f; } catch (e) {}
+function wendeSchriftAn() {
+  const basis = document.body.classList.contains("fokus") ? 34 : 26;
+  document.documentElement.style.setProperty("--fs", Math.round(basis * faktor) + "px");
+  try { localStorage.setItem("bh_ue_faktor", String(faktor)); } catch (e) {}
+}
+$("btn_kleiner").addEventListener("click", function() { faktor = Math.max(0.7, faktor - 0.1); wendeSchriftAn(); });
+$("btn_groesser").addEventListener("click", function() { faktor = Math.min(1.8, faktor + 0.1); wendeSchriftAn(); });
+wendeSchriftAn();
+
+(function() {
+  const el = document.documentElement;
+  const anfordern = el.requestFullscreen || el.webkitRequestFullscreen;
+  const beenden = document.exitFullscreen || document.webkitExitFullscreen;
+  if (!anfordern || !beenden) return;
+  const btn = $("btn_voll");
+  btn.style.display = "";
+  btn.addEventListener("click", function() {
+    const aktiv = document.fullscreenElement || document.webkitFullscreenElement;
+    try {
+      if (aktiv) beenden.call(document); else anfordern.call(el);
+    } catch (e) { setzeStatus("Vollbild wird hier nicht unterstützt.", "warn"); }
+    btn.blur();
+  });
+  function aenderung() {
+    const aktiv = !!(document.fullscreenElement || document.webkitFullscreenElement);
+    document.body.classList.toggle("fokus", aktiv);
+    btn.textContent = aktiv ? "Vollbild beenden" : "Vollbild";
+    wendeSchriftAn();
+  }
+  document.addEventListener("fullscreenchange", aenderung);
+  document.addEventListener("webkitfullscreenchange", aenderung);
+})();
+
+// ---------------------------------------------------------------------
+// Verlauf anzeigen
+// ---------------------------------------------------------------------
+function zeichneEintrag(e) {
+  let el = document.getElementById("e" + e.id);
+  const neu = !el;
+  if (neu) {
+    el = document.createElement("div");
+    el.id = "e" + e.id;
+    feedEl.appendChild(el);
+  }
+  const r = RICHTUNGEN[e.modus];
+  el.className = "eintrag " + e.modus + (e.gemerkt ? " gemerkt" : "");
+  el.innerHTML =
+    '<div class="e-kopf"><span>' + (e.modus === "en" ? "ENGLISCH → DEUTSCH" : "DEUTSCH → ENGLISCH") + '</span><span class="zeit">' + maskiere(e.zeit) + '</span><span class="platz"></span>' +
+    '<button class="merken" data-id="' + e.id + '" aria-pressed="' + (e.gemerkt ? "true" : "false") + '">' + (e.gemerkt ? "★ Gemerkt" : "★ Merken") + '</button></div>' +
+    '<div class="e-uebers">' + maskiere(e.uebersetzung || "Übersetze ...") + '</div>' +
+    '<div class="e-orig">' + maskiere(e.original) + '</div>';
+  leerEl.style.display = "none";
+  if (neu) feedEl.scrollTop = feedEl.scrollHeight;
+  return el;
+}
+
+feedEl.addEventListener("click", function(ev) {
+  const b = ev.target.closest ? ev.target.closest("button.merken") : null;
+  if (!b) return;
+  const id = parseInt(b.getAttribute("data-id"), 10);
+  const e = verlauf.find(function(x) { return x.id === id; });
+  if (!e) return;
+  e.gemerkt = !e.gemerkt;
+  zeichneEintrag(e);
+  planeWertSenden();
+});
+
+function stelleWiederHer(liste) {
+  if (!Array.isArray(liste) || !liste.length || verlauf.length) return;
+  liste.forEach(function(e) {
+    const eintrag = { id: naechsteId++, zeit: e.zeit || "", modus: e.modus === "de" ? "de" : "en", original: String(e.original || ""), uebersetzung: String(e.uebersetzung || ""), gemerkt: !!e.gemerkt };
+    verlauf.push(eintrag);
+    zeichneEintrag(eintrag);
+  });
+  feedEl.scrollTop = feedEl.scrollHeight;
+  setzeStatus("Verlauf wiederhergestellt (" + verlauf.length + " Beiträge).", "");
+}
+
+// ---------------------------------------------------------------------
+// Wert an Streamlit zurueckgeben (loest dort einen Neudurchlauf aus -
+// deshalb NUR bei bewussten Aktionen: Merken, Stopp, Loeschen).
+// ---------------------------------------------------------------------
+let sendeTimer = null;
+function planeWertSenden() {
+  clearTimeout(sendeTimer);
+  sendeTimer = setTimeout(sendeWertJetzt, 350);
+}
+function sendeWertJetzt() {
+  clearTimeout(sendeTimer);
+  const abbild = verlauf.map(function(e) { return { id: e.id, zeit: e.zeit, modus: e.modus, sprecher: RICHTUNGEN[e.modus].sprecher, original: e.original, uebersetzung: e.uebersetzung, gemerkt: e.gemerkt }; });
+  sende("streamlit:setComponentValue", {
+    dataType: "json",
+    value: { zitate: abbild.filter(function(e) { return e.gemerkt; }), verlauf: abbild, laeuft: sollLaufen, transkript: baueTranskriptText(), stand: Date.now() }
+  });
+}
+
+// ---------------------------------------------------------------------
+// Uebersetzung
+// ---------------------------------------------------------------------
+async function uebersetzeUndZeige(originalText, m) {
+  const r = RICHTUNGEN[m];
+  const e = { id: naechsteId++, zeit: new Date().toLocaleTimeString("de-DE"), modus: m, original: originalText, uebersetzung: "", gemerkt: false };
+  verlauf.push(e);
+  zeichneEintrag(e);
+  try {
+    const antwort = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": args.api_key, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" },
+      body: JSON.stringify({ model: args.modell, max_tokens: 300, messages: [{ role: "user", content: r.prompt(originalText) }] })
+    });
+    if (!antwort.ok) {
+      const t = await antwort.text();
+      e.uebersetzung = "(Fehler bei der Übersetzung " + antwort.status + ")";
+      setzeStatus("Claude-Fehler " + antwort.status + ": " + t.substring(0, 120), "fehler");
+    } else {
+      const d = await antwort.json();
+      e.uebersetzung = (d.content || []).filter(function(b) { return b.type === "text"; }).map(function(b) { return b.text; }).join(" ").trim() || "(keine Übersetzung erhalten)";
+    }
+  } catch (ex) {
+    e.uebersetzung = "(Fehler bei der Übersetzung: Netzwerk)";
+    setzeStatus("Netzwerkfehler bei der Übersetzung.", "fehler");
+  }
+  zeichneEintrag(e);
+  if (e.gemerkt) planeWertSenden();   // Zitat wurde schon vor Ankunft der Uebersetzung gemerkt
+}
+
+function baueTranskriptText() {
+  const jetzt = new Date();
+  const kopf = "Pressekonferenz-Transkript - erstellt am " + jetzt.toLocaleDateString("de-DE") + " um " + jetzt.toLocaleTimeString("de-DE") + "\n" + "=".repeat(60) + "\n\n";
+  if (!verlauf.length) return kopf + "(Noch keine Aeusserungen aufgezeichnet.)";
+  return kopf + verlauf.map(function(e, i) {
+    const r = RICHTUNGEN[e.modus];
+    return (i + 1) + ". [" + e.zeit + "] " + r.sprecher + (e.gemerkt ? " (fuer Nachbericht gemerkt)" : "") + "\n" + r.kurz + ": " + e.original + "\n" + r.zielKurz + ": " + (e.uebersetzung || "(keine Uebersetzung)");
+  }).join("\n\n");
+}
+
+$("download_btn").addEventListener("click", function() {
+  const blob = new Blob([baueTranskriptText()], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "pressekonferenz-transkript-" + new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-") + ".txt";
+  document.body.appendChild(link); link.click(); document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+});
+$("email_btn").addEventListener("click", function() {
+  let k = baueTranskriptText();
+  if (k.length > 1800) k = k.substring(0, 1800) + "\n\n[... gekuerzt. Vollstaendig ueber 'Transkript (.txt)' als Datei anhaengen.]";
+  window.open("mailto:?subject=" + encodeURIComponent("Transkript Pressekonferenz " + new Date().toLocaleDateString("de-DE")) + "&body=" + encodeURIComponent(k), "_top");
+});
+let resetTimer = null;
+$("reset").addEventListener("click", function() {
+  const b = $("reset");
+  // Zwei Tipps noetig, damit gemerkte Zitate nicht versehentlich verloren gehen.
+  if (verlauf.length && !resetTimer) {
+    b.textContent = "Wirklich löschen?";
+    resetTimer = setTimeout(function() { b.textContent = "Verlauf löschen"; resetTimer = null; }, 3000);
+    return;
+  }
+  clearTimeout(resetTimer); resetTimer = null; b.textContent = "Verlauf löschen";
+  leereVerlauf();
+  sendeWertJetzt();
+});
+function leereVerlauf() {
+  verlauf = [];
+  Array.prototype.slice.call(feedEl.querySelectorAll(".eintrag")).forEach(function(n) { n.remove(); });
+  leerEl.style.display = "";
+  liveTextEl.textContent = "...";
+}
+
+// ---------------------------------------------------------------------
+// Spracherkennung (Web Speech API, nur eine Sprache gleichzeitig)
+// ---------------------------------------------------------------------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recognition = null;
+let gen = 0;                 // Erkennungs-Generation: Ereignisse alter Instanzen werden ignoriert
+let hatGestartet = false;    // onstart der aktuellen Instanz gesehen?
+let letzteAktivitaet = Date.now();
+let wachhundTimer = null, wechselTimer = null, startGuardTimer = null, neustartTimer = null;
+let wakeLock = null;
+let fehlversuche = 0;
+const ENDGUELTIG = ["not-allowed", "service-not-allowed"];
+
+function erzeugeErkennung() {
+  const meine = ++gen;
+  const rec = new SR();
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.onstart = function() {
+    if (meine !== gen) return;
+    hatGestartet = true; fehlversuche = 0; letzteAktivitaet = Date.now();
+    clearTimeout(startGuardTimer); clearTimeout(wechselTimer);
+    setzeStatus("Hört zu · " + RICHTUNGEN[sitzungModus].name, "ok");
+  };
+  rec.onerror = function(event) {
+    if (meine !== gen) return;
+    letzteAktivitaet = Date.now();
+    if (ENDGUELTIG.indexOf(event.error) >= 0) {
+      setzeStatus("Mikrofon gesperrt – in den iPad-Einstellungen für Safari erlauben, dann erneut starten.", "fehler");
+      stoppeZuhoeren(true);
+    } else {
+      setzeStatus("Kurze Unterbrechung (" + event.error + ") – startet automatisch neu …", "warn");
+    }
+  };
+  rec.onend = function() {
+    if (meine !== gen) return;
+    letzteAktivitaet = Date.now();
+    hatGestartet = false;
+    clearTimeout(wechselTimer);
+    if (sollLaufen) versucheNeustart(1); else setzeStatus("Gestoppt.", "");
+  };
+  rec.onresult = function(event) {
+    if (meine !== gen) return;
+    letzteAktivitaet = Date.now();
+    let interim = "";
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const ergebnis = event.results[i];
+      if (ergebnis.isFinal) {
+        const text = ergebnis[0].transcript.trim();
+        if (text) { liveTextEl.textContent = "..."; uebersetzeUndZeige(text, sitzungModus); }
+      } else {
+        interim += ergebnis[0].transcript;
+      }
+    }
+    if (interim) liveTextEl.textContent = interim;
+  };
+  recognition = rec;
+  return rec;
+}
+
+function aktualisiereAnzeige() {
+  btnEn.classList.toggle("aktiv", sollLaufen && modus === "en");
+  btnDe.classList.toggle("aktiv", sollLaufen && modus === "de");
+  btnStop.disabled = !sollLaufen;
+  liveEl.classList.toggle("de", sitzungModus === "de");
+  liveTitelEl.textContent = "GERADE GEHÖRT · " + RICHTUNGEN[sitzungModus].name.toUpperCase() + " · LIVE";
+  aktualisierePanelSichtbarkeit();
+}
+
+function starteErkennung() {
+  sitzungModus = modus;
+  recognition.lang = RICHTUNGEN[modus].code;
+  hatGestartet = false;
+  aktualisiereAnzeige();
+  recognition.start();
+  letzteAktivitaet = Date.now();
+  // Springt die Erkennung nach dem Start nicht an (kommt in Safari beim
+  // Sprachwechsel vor), wird sie mit einer frischen Instanz neu aufgebaut.
+  clearTimeout(startGuardTimer);
+  startGuardTimer = setTimeout(function() {
+    if (sollLaufen && !hatGestartet) harterNeustart("Mikrofon antwortet nicht – starte neu …");
+  }, 3500);
+}
+
+function versucheNeustart(versuch) {
+  if (!sollLaufen) return;
+  clearTimeout(neustartTimer);
+  neustartTimer = setTimeout(function() {
+    if (!sollLaufen) return;
+    try {
+      if (versuch >= 3) erzeugeErkennung();   // ab dem 3. Versuch frische Instanz
+      starteErkennung();
+    } catch (e) {
+      if (versuch < 8) versucheNeustart(versuch + 1);
+      else { setzeStatus("Mikrofon startet nicht. Bitte Stopp und danach erneut starten.", "fehler"); }
+    }
+  }, Math.min(250 * versuch, 2000));
+}
+
+function harterNeustart(text) {
+  if (!sollLaufen) return;
+  fehlversuche++;
+  if (fehlversuche > 6) {
+    setzeStatus("Mikrofon antwortet nicht. Bitte Stopp und danach erneut starten.", "fehler");
+    return;
+  }
+  setzeStatus(text, "warn");
+  const alt = recognition;
+  erzeugeErkennung();                       // alte Instanz wird damit ignoriert
+  try { alt.onend = null; alt.abort(); } catch (e) {}
+  versucheNeustart(1);
+}
+
+function waehleSprache(neu) {
+  if (!SR) return;
+  if (!sollLaufen) {
+    modus = neu;
+    sollLaufen = true;
+    fehlversuche = 0;
+    if (!recognition) erzeugeErkennung();
+    try { starteErkennung(); } catch (e) { versucheNeustart(1); }
+    holeWakeLock();
+    starteWachhund();
+    setzeStatus("Starte Mikrofon … (" + RICHTUNGEN[modus].name + ")", "warn");
+  } else if (modus !== neu) {
+    modus = neu;
+    setzeStatus("Wechsle auf " + RICHTUNGEN[neu].name + " …", "warn");
+    aktualisiereAnzeige();
+    // Sauberes Beenden (laesst den letzten Satz noch fertig erkennen); kommt
+    // das Ende nicht innerhalb von 1,5 s, wird hart neu aufgebaut.
+    clearTimeout(wechselTimer);
+    try { recognition.stop(); } catch (e) {}
+    wechselTimer = setTimeout(function() { harterNeustart("Wechsle auf " + RICHTUNGEN[modus].name + " …"); }, 1500);
+  }
+  aktualisiereAnzeige();
+}
+
+function stoppeZuhoeren(still) {
+  if (!SR || !sollLaufen) return;
+  sollLaufen = false;
+  clearTimeout(wechselTimer); clearTimeout(startGuardTimer); clearTimeout(neustartTimer);
+  try { recognition.stop(); } catch (e) {}
+  stoppeWachhund();
+  gibWakeLockFrei();
+  aktualisiereAnzeige();
+  if (!still) setzeStatus("Gestoppt.", "");
+  sendeWertJetzt();   // beim Stopp den Stand sichern (Zitate + Verlauf)
+}
+
+function starteWachhund() {
+  stoppeWachhund();
+  wachhundTimer = setInterval(function() {
+    if (!sollLaufen) return;
+    if (Date.now() - letzteAktivitaet > 12000) {
+      letzteAktivitaet = Date.now();
+      harterNeustart("Keine Reaktion erkannt – starte Spracherkennung neu …");
+    }
+  }, 4000);
+}
+function stoppeWachhund() { if (wachhundTimer) { clearInterval(wachhundTimer); wachhundTimer = null; } }
+
+async function holeWakeLock() { try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {} }
+function gibWakeLockFrei() { if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; } }
+document.addEventListener("visibilitychange", function() {
+  if (document.visibilityState === "visible" && sollLaufen) { holeWakeLock(); if (!hatGestartet) versucheNeustart(1); }
+});
+
+if (!SR) {
+  setzeStatus("Spracherkennung wird hier nicht unterstützt – bitte Safari auf dem iPad verwenden.", "fehler");
+  btnEn.disabled = true; btnDe.disabled = true;
+}
+
+btnEn.addEventListener("click", function() { waehleSprache("en"); btnEn.blur(); });
+btnDe.addEventListener("click", function() { waehleSprache("de"); btnDe.blur(); });
+btnStop.addEventListener("click", function() { stoppeZuhoeren(); btnStop.blur(); });
+
+// ---------------------------------------------------------------------
+// Tastensteuerung: ← / E = Englisch, → / D = Deutsch, Leertaste = umschalten,
+// Esc / S = Stopp. Der Handler haengt auch am umgebenden Dokument, damit er
+// ohne Fokus im Iframe funktioniert; verwaiste Handler tun nichts.
+// ---------------------------------------------------------------------
+function aktionFuerTaste(t) {
+  switch (t) {
+    case "arrowleft": case "pageup": case "e": return "en";
+    case "arrowright": case "pagedown": case "d": return "de";
+    case " ": case "spacebar": case "enter": return "umschalten";
+    case "escape": case "s": return "stopp";
+    default: return null;
+  }
+}
+function entferneTastenhandler() {
+  try { document.removeEventListener("keydown", behandleTaste, true); } catch (e) {}
+  try { window.parent.document.removeEventListener("keydown", behandleTaste, true); } catch (e) {}
+}
+function behandleTaste(ev) {
+  try {
+    if (window.parent !== window) {
+      const rahmen = window.frameElement;
+      if (!rahmen || !rahmen.isConnected) { entferneTastenhandler(); return; }
+      if (rahmen.getClientRects().length === 0) return;
+    }
+  } catch (e) { entferneTastenhandler(); return; }
+  if (!tastenSchalter.checked || !SR) return;
+  if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.repeat) return;
+  const ziel = ev.target, tag = ziel && ziel.tagName ? ziel.tagName.toLowerCase() : "";
+  if (tag === "input" && ziel !== tastenSchalter) return;
+  if (tag === "textarea" || tag === "select" || (ziel && ziel.isContentEditable)) return;
+  const aktion = aktionFuerTaste((ev.key || "").toLowerCase());
+  if (!aktion) return;
+  ev.preventDefault(); ev.stopPropagation();
+  try { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); } catch (e) {}
+  if (aktion === "stopp") stoppeZuhoeren();
+  else if (aktion === "umschalten") waehleSprache(sollLaufen ? (modus === "en" ? "de" : "en") : modus);
+  else waehleSprache(aktion);
+}
+document.addEventListener("keydown", behandleTaste, true);
+try {
+  const eltern = window.parent;
+  if (eltern !== window) {
+    if (eltern.__bh_tastenhandler) { try { eltern.document.removeEventListener("keydown", eltern.__bh_tastenhandler, true); } catch (e) {} }
+    eltern.__bh_tastenhandler = behandleTaste;
+    eltern.document.addEventListener("keydown", behandleTaste, true);
+  }
+} catch (e) {}
+
+aktualisiereAnzeige();
+setzeStatus("Bereit", "");
+</script>
+</body>
+</html>

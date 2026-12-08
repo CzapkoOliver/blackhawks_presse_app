@@ -47,6 +47,8 @@ GESICHERTE_SCHLUESSEL = (
     "_bh_notizen",
     "fragen",
     "nachbericht",
+    "uebersetzer_verlauf",
+    "gemerkte_zitate",
     "roher_text_spielplan",
     "spielplan_anzahl",
     "roher_text_spielverlauf",

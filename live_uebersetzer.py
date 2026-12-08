@@ -50,6 +50,7 @@ bleibt der Schluessel wie bisher ausschliesslich auf dem Server.
 """
 
 import json
+from pathlib import Path
 
 import streamlit as st
 import streamlit.components.v1 as components
@@ -137,6 +138,8 @@ _HTML_VORLAGE = r"""<!DOCTYPE html>
     font-weight: 600;
   }
   #btn_stop:disabled { opacity: 0.35; cursor: default; }
+  .tasten { margin-top: 4px; font-size: 12px; color: #888; }
+  .tasten label { color: #bbb; margin-right: 10px; cursor: pointer; }
   .werkzeuge { margin-top: 8px; }
   .werkzeuge button {
     font-size: 13px;
@@ -197,6 +200,10 @@ _HTML_VORLAGE = r"""<!DOCTYPE html>
   <button id="btn_stop" disabled>Stopp</button>
 </div>
 <div class="status" id="status">Bereit. Oben die Sprache waehlen, die gerade gesprochen wird.</div>
+<div class="tasten">
+  <label><input type="checkbox" id="tasten_an" checked> Tastensteuerung</label>
+  <span>&larr; / E = Englisch &middot; &rarr; / D = Deutsch &middot; Leertaste = Umschalten &middot; Esc / S = Stopp</span>
+</div>
 
 <div class="werkzeuge">
   <button id="reset">Verlauf loeschen</button>
@@ -549,17 +556,94 @@ function waehleSprache(neuerModus) {
   aktualisiereAnzeige();
 }
 
-btnEn.addEventListener("click", function() { waehleSprache("en"); });
-btnDe.addEventListener("click", function() { waehleSprache("de"); });
+btnEn.addEventListener("click", function() { waehleSprache("en"); btnEn.blur(); });
+btnDe.addEventListener("click", function() { waehleSprache("de"); btnDe.blur(); });
 
-btnStop.addEventListener("click", function() {
+function stoppeZuhoeren() {
   if (!recognition || !sollLaufen) return;
   sollLaufen = false;
   aktualisiereAnzeige();
   try { recognition.stop(); } catch (e) {}
   stoppeWachhund();
   gibWakeLockFrei();
-});
+}
+
+btnStop.addEventListener("click", function() { stoppeZuhoeren(); btnStop.blur(); });
+
+// ---------------------------------------------------------------------
+// Tastensteuerung (z.B. Bluetooth-Tastatur, Praesentations-Klicker oder
+// Fusspedal): waehrend einer Pressekonferenz soll das iPad nicht angetippt
+// werden muessen.
+//   Pfeil links / Bild auf / E   -> Englisch (Trainer spricht)
+//   Pfeil rechts / Bild ab / D   -> Deutsch (wir sprechen)
+//   Leertaste / Enter            -> Umschalten (bzw. Start in der zuletzt
+//                                   genutzten Sprache)
+//   Esc / S                      -> Stopp
+// Die Komponente steckt in einem Iframe und bekommt Tasten nur, wenn sie den
+// Fokus hat - deshalb wird der Handler zusaetzlich am umgebenden Dokument
+// registriert. Bei jedem Neuladen der Komponente wird der alte Handler
+// entfernt, und ein "verwaister" Handler (Iframe nicht mehr vorhanden oder
+// gerade unsichtbar, z.B. anderer Tab) tut nichts - sonst wuerden
+// Leertaste/Pfeiltasten auf anderen Seiten der App verschluckt.
+// ---------------------------------------------------------------------
+const tastenSchalter = document.getElementById("tasten_an");
+
+function aktionFuerTaste(taste) {
+  switch (taste) {
+    case "arrowleft": case "pageup": case "e": return "en";
+    case "arrowright": case "pagedown": case "d": return "de";
+    case " ": case "spacebar": case "enter": return "umschalten";
+    case "escape": case "s": return "stopp";
+    default: return null;
+  }
+}
+
+function entferneTastenhandler() {
+  try { document.removeEventListener("keydown", behandleTaste, true); } catch (e) {}
+  try { window.parent.document.removeEventListener("keydown", behandleTaste, true); } catch (e) {}
+}
+
+function behandleTaste(ev) {
+  try {
+    if (window.parent !== window) {
+      const rahmen = window.frameElement;
+      if (!rahmen || !rahmen.isConnected) { entferneTastenhandler(); return; }
+      if (rahmen.getClientRects().length === 0) return;  // gerade nicht sichtbar
+    }
+  } catch (e) { entferneTastenhandler(); return; }
+  if (!tastenSchalter.checked || !recognition) return;
+  if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.repeat) return;
+  const ziel = ev.target;
+  const tag = ziel && ziel.tagName ? ziel.tagName.toLowerCase() : "";
+  if (tag === "input" && ziel !== tastenSchalter) return;
+  if (tag === "textarea" || tag === "select" || (ziel && ziel.isContentEditable)) return;
+
+  const aktion = aktionFuerTaste((ev.key || "").toLowerCase());
+  if (!aktion) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  try { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); } catch (e) {}
+
+  if (aktion === "stopp") {
+    stoppeZuhoeren();
+  } else if (aktion === "umschalten") {
+    waehleSprache(sollLaufen ? (modus === "en" ? "de" : "en") : modus);
+  } else {
+    waehleSprache(aktion);
+  }
+}
+
+document.addEventListener("keydown", behandleTaste, true);
+try {
+  const eltern = window.parent;
+  if (eltern !== window) {
+    if (eltern.__bh_tastenhandler) {
+      try { eltern.document.removeEventListener("keydown", eltern.__bh_tastenhandler, true); } catch (e) {}
+    }
+    eltern.__bh_tastenhandler = behandleTaste;
+    eltern.document.addEventListener("keydown", behandleTaste, true);
+  }
+} catch (e) { /* kein Zugriff auf das umgebende Dokument - dann nur mit Fokus im Iframe */ }
 
 resetBtn.addEventListener("click", function() {
   verlaufEl.innerHTML = "";
@@ -577,10 +661,97 @@ aktualisiereAnzeige();
 """
 
 
-def render() -> None:
+# ---------------------------------------------------------------------------
+# Neue Version: eigene Streamlit-Komponente (Ordner "uebersetzer_komponente")
+# mit Rueckkanal. Vorteile gegenueber dem reinen HTML-Fenster oben:
+#  - gemerkte Zitate gelangen automatisch in den Nachbericht-Tab,
+#  - die Spielstatistik erscheint als Seitenfenster, sobald der Uebersetzer
+#    gestartet wird,
+#  - der Verlauf ueberlebt ein Neuladen der Seite (ueber die Zwischensicherung).
+# Fehlt der Ordner (z.B. nicht mit hochgeladen), laeuft automatisch die
+# alte Version weiter, nur ohne diese Zusatzfunktionen.
+# ---------------------------------------------------------------------------
+_KOMPONENTEN_ORDNER = Path(__file__).resolve().parent / "uebersetzer_komponente"
+_komponente = None
+
+
+def komponente_verfuegbar() -> bool:
+    return (_KOMPONENTEN_ORDNER / "index.html").exists()
+
+
+def _hole_komponente():
+    global _komponente
+    if _komponente is None and komponente_verfuegbar():
+        _komponente = components.declare_component("bh_uebersetzer", path=str(_KOMPONENTEN_ORDNER))
+    return _komponente
+
+
+def tor_minute(zeit: str) -> str:
+    """"05:03" -> "6." (ein Tor um 05:03 faellt in die 6. Spielminute)."""
+    try:
+        return f"{int(str(zeit).split(':')[0]) + 1}."
+    except Exception:
+        return str(zeit)
+
+
+def baue_stats(daten: dict | None) -> dict | None:
+    """Kompakte Spielstatistik fuer das Seitenfenster des Uebersetzers."""
+    if not daten or not daten.get("heimteam"):
+        return None
+
+    def _paar(a, b):
+        return f"{a} : {b}" if a is not None and b is not None else None
+
+    drittel = None
+    if daten.get("torfolge_pro_drittel"):
+        drittel = " · ".join(
+            f"{h}:{g}" for _, (h, g) in sorted(daten["torfolge_pro_drittel"].items())
+        )
+    tore = []
+    for tor in daten.get("tore_liste") or []:
+        tore.append(
+            {
+                "minute": tor_minute(tor.get("zeit", "")),
+                "stand": str(tor.get("stand", "")).replace(":", " : "),
+                "name": tor.get("torschuetze") or "",
+                "team": tor.get("team") or "gast",
+            }
+        )
+    return {
+        "heim": daten["heimteam"],
+        "gast": daten["gastteam"],
+        "heim_kurz": daten["heimteam"].split()[-1] if daten.get("heimteam") else "Heim",
+        "gast_kurz": daten["gastteam"].split()[-1] if daten.get("gastteam") else "Gast",
+        "stand": str(daten.get("endergebnis") or "").replace(":", " : "),
+        "status": daten.get("status") or "",
+        "zuschauer": str(daten["zuschauer"]) if daten.get("zuschauer") else "",
+        "schuesse": _paar(daten.get("schuesse_heim"), daten.get("schuesse_gast")),
+        "strafminuten": _paar(daten.get("strafminuten_heim"), daten.get("strafminuten_gast")),
+        "drittel": drittel,
+        "tore": tore,
+        "trainer_heim": daten.get("trainer_heim_name") or daten.get("trainer_heim"),
+        "trainer_gast": daten.get("trainer_gast_name") or daten.get("trainer_gast"),
+        "schiedsrichter": daten.get("schiedsrichter"),
+        "linienrichter": daten.get("linienrichter"),
+    }
+
+
+UEBERSETZER_HINWEIS = (
+    "Zuerst die gesprochene Sprache wählen: \"Englisch übersetzen\" (Trainer spricht) oder "
+    "\"Deutsch übersetzen\" (wir sprechen); ein Tipp auf den anderen Knopf schaltet um. "
+    "Mikrofon-Zugriff erlauben, sobald Safari danach fragt. Am zuverlässigsten in Safari auf dem "
+    "iPad. Diese Seite während der ganzen Pressekonferenz vorne lassen und die automatische "
+    "Bildschirmsperre kurz auf \"Nie\" stellen. Mit \"★ Merken\" wandert ein Zitat in den "
+    "Nachbericht-Tab."
+)
+
+
+def render(stats: dict | None = None, initial_verlauf: list | None = None, hoehe: int = 720, spiel_id: str | None = None) -> dict | None:
     """
-    Zeigt die Live-Uebersetzer-Komponente in der Streamlit-App an.
-    Einfach in app.py aufrufen mit: live_uebersetzer.render()
+    Zeigt den Live-Uebersetzer an. Gibt - sobald der Nutzer etwas gemerkt oder
+    gestoppt hat - ein Dictionary mit "zitate", "verlauf", "transkript",
+    "laeuft" und "stand" zurueck, sonst None.
+    Einfach in app.py aufrufen mit: live_uebersetzer.render(stats=...)
     """
     api_key = _hole_api_key()
     if not api_key:
@@ -589,15 +760,26 @@ def render() -> None:
             "ANTHROPIC_API_KEY=dein-schluessel eintragen. Online: in den "
             "Streamlit-Cloud-App-Einstellungen unter 'Secrets' hinterlegen."
         )
-        return
+        return None
 
-    st.caption(
-        "Zuerst die gesprochene Sprache waehlen: \"Trainer spricht\" (Englisch -> Deutsch) oder \"Wir sprechen\" (Deutsch -> Englisch); ein Tipp auf den anderen Knopf schaltet um. Mikrofon-Zugriff erlauben, sobald Safari danach fragt. Funktioniert am "
-        "zuverlaessigsten in Safari auf dem iPad (nicht Chrome/Firefox). Diese "
-        "Browser-Unterseite (Tab) waehrend des ganzen Interviews aktiv/vorne "
-        "lassen und nicht die App wechseln - am sichersten zusaetzlich die "
-        "automatische Bildschirmsperre des iPads fuer die Dauer der "
-        "Pressekonferenz kurz deaktivieren (Einstellungen > Anzeige & "
-        "Helligkeit > Automatische Sperre > 'Nie')."
+    komponente = _hole_komponente()
+    if komponente is None:
+        st.info(
+            "Hinweis: Der Ordner 'uebersetzer_komponente' fehlt im Repository - es läuft die "
+            "einfache Version ohne Seitenfenster und ohne automatische Zitat-Übernahme."
+        )
+        st.caption(UEBERSETZER_HINWEIS)
+        components.html(_baue_html(api_key, UEBERSETZER_MODELL), height=hoehe, scrolling=True)
+        return None
+
+    st.caption(UEBERSETZER_HINWEIS)
+    return komponente(
+        api_key=api_key,
+        modell=UEBERSETZER_MODELL,
+        stats=stats,
+        spiel_id=spiel_id,
+        initial_verlauf=initial_verlauf,
+        hoehe=hoehe,
+        key="bh_uebersetzer",
+        default=None,
     )
-    components.html(_baue_html(api_key, UEBERSETZER_MODELL), height=780, scrolling=True)
