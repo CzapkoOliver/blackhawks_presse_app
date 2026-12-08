@@ -452,7 +452,11 @@ function erzeugeErkennung() {
       setzeStatus("Mikrofon gesperrt – in den iPad-Einstellungen für Safari erlauben, dann erneut starten.", "fehler");
       stoppeZuhoeren(true);
     } else {
-      setzeStatus("Kurze Unterbrechung (" + event.error + ") – startet automatisch neu …", "warn");
+      // Sprechpausen sind normal (Trainer denkt nach): "no-speech"/"aborted" still
+      // behandeln - das Ende der Erkennung loest ohnehin den Neustart aus.
+      if (event.error !== "no-speech" && event.error !== "aborted") {
+        setzeStatus("Kurze Unterbrechung (" + event.error + ") – startet automatisch neu …", "warn");
+      }
     }
   };
   rec.onend = function() {
@@ -460,7 +464,12 @@ function erzeugeErkennung() {
     logge("ende"); letzteAktivitaet = Date.now();
     hatGestartet = false;
     clearTimeout(wechselTimer);
-    if (sollLaufen) versucheNeustart(1); else setzeStatus("Gestoppt.", "");
+    if (sollLaufen) {
+      // Browser beendet die Erkennung bei Stille selbststaendig -> sofort
+      // (ohne Statuswechsel) wieder anschalten, damit die Aufnahme nahtlos weiterlaeuft.
+      stilleNeustarts++;
+      versucheNeustart(1, true);
+    } else setzeStatus("Gestoppt.", "");
   };
   rec.onresult = function(event) {
     if (meine !== gen) return;
@@ -505,7 +514,7 @@ function starteErkennung() {
   }, 5000);
 }
 
-function versucheNeustart(versuch) {
+function versucheNeustart(versuch, schnell) {
   if (!sollLaufen) return;
   clearTimeout(neustartTimer);
   neustartTimer = setTimeout(function() {
@@ -517,10 +526,11 @@ function versucheNeustart(versuch) {
       if (versuch < 8) versucheNeustart(versuch + 1);
       else { setzeStatus("Mikrofon startet nicht. Bitte Stopp und danach erneut starten.", "fehler"); }
     }
-  }, Math.min(250 * versuch, 2000));
+  }, schnell ? 60 : Math.min(250 * versuch, 2000));
 }
 
 let wechselLaeuft = false;
+let stilleNeustarts = 0;
 const ereignisLog = [];
 function logge(t) { ereignisLog.push(new Date().toLocaleTimeString().slice(0,8) + " " + t); if (ereignisLog.length > 8) ereignisLog.shift(); }
 let wechselToken = 0;
